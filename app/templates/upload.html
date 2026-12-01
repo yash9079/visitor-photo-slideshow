@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Visitor Photo Check-In</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <main class="container">
+    <div class="card">
+      <header class="top-bar">
+        <h1>Visitor Photo Check-In</h1>
+        <a class="tv-link" href="/display" target="_blank">Open TV Slideshow &rarr;</a>
+      </header>
+      <p class="subtitle">
+        Share your photos to appear on the welcome screen. Returning visitors automatically see their earlier photos replayed too.
+      </p>
+
+      <div id="returningBanner" class="banner warn hidden"></div>
+      <div id="statusBanner" class="banner hidden"></div>
+
+      <form id="uploadForm">
+        <div class="field">
+          <label for="nameInput">Your Name *</label>
+          <input id="nameInput" name="name" type="text" maxlength="80" required placeholder="e.g. Priya Sharma" />
+        </div>
+
+        <div class="field">
+          <label for="pinInput">Optional Email or 4-Digit PIN</label>
+          <input id="pinInput" name="pin_or_email" type="text" maxlength="100" placeholder="Helps match your previous visits if someone else shares your name" />
+          <div class="hint">Stored only as a one-way salted hash. Never shown on the TV screen.</div>
+        </div>
+
+        <div class="field">
+          <label for="filesInput">Choose Photos *</label>
+          <input id="filesInput" name="files" type="file" accept="image/jpeg,image/png,image/webp,image/gif" multiple required />
+          <div class="hint">
+            Up to {{ max_files_per_upload }} photos per upload, max {{ max_file_size_mb }} MB each (JPG, PNG, WebP, GIF). Location/EXIF metadata is stripped automatically.
+          </div>
+          <div id="previewGrid" class="preview-grid"></div>
+        </div>
+
+        <label class="consent-box">
+          <input id="consentInput" name="consent" type="checkbox" required />
+          <span>
+            I confirm I have permission to share these photos (including from anyone pictured) and consent to displaying them publicly on the venue slideshow screen.
+          </span>
+        </label>
+
+        <button id="submitBtn" class="primary" type="submit">Upload &amp; Play on Slideshow</button>
+      </form>
+
+      <div id="manageSection" class="hidden" style="margin-top: 16px;">
+        <button id="removeBtn" class="danger-outline" type="button">Remove my photos from display</button>
+      </div>
+    </div>
+  </main>
+
+  <script>
+    const MAX_FILES = {{ max_files_per_upload }};
+    const MAX_BYTES = {{ max_file_size_mb }} * 1024 * 1024;
+
+    const nameInput = document.getElementById("nameInput");
+    const pinInput = document.getElementById("pinInput");
+    const filesInput = document.getElementById("filesInput");
+    const consentInput = document.getElementById("consentInput");
+    const previewGrid = document.getElementById("previewGrid");
+    const returningBanner = document.getElementById("returningBanner");
+    const statusBanner = document.getElementById("statusBanner");
+    const submitBtn = document.getElementById("submitBtn");
+    const uploadForm = document.getElementById("uploadForm");
+    const manageSection = document.getElementById("manageSection");
+    const removeBtn = document.getElementById("removeBtn");
+
+    function showStatus(msg, type) {
+      statusBanner.textContent = msg;
+      statusBanner.className = `banner ${type}`;
+    }
+
+    async function checkReturningVisitor() {
+      const name = nameInput.value.trim();
+      if (!name) {
+        returningBanner.classList.add("hidden");
+        return;
+      }
+      const fd = new FormData();
+      fd.append("name", name);
+      if (pinInput.value.trim()) fd.append("pin_or_email", pinInput.value.trim());
+      const savedToken = localStorage.getItem("visitor_token");
+      if (savedToken) fd.append("visitor_token", savedToken);
+
+      try {
+        const res = await fetch("/api/visitors/lookup", { method: "POST", body: fd });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.returning && data.previous_photo_count > 0) {
+          returningBanner.textContent = `Welcome back, ${data.visitor_name}! Your ${data.previous_photo_count} previous photo(s) will also be queued for the slideshow.`;
+          returningBanner.classList.remove("hidden");
+        } else {
+          returningBanner.classList.add("hidden");
+        }
+      } catch (_) {}
+    }
+
+    nameInput.addEventListener("blur", checkReturningVisitor);
+    pinInput.addEventListener("blur", checkReturningVisitor);
+
+    filesInput.addEventListener("change", () => {
+      previewGrid.innerHTML = "";
+      const files = Array.from(filesInput.files || []);
+      for (const file of files.slice(0, MAX_FILES)) {
+        const img = document.createElement("img");
+        img.src = URL.createObjectURL(file);
+        img.alt = file.name;
+        previewGrid.appendChild(img);
+      }
+    });
+
+    uploadForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      statusBanner.classList.add("hidden");
+
+      const files = Array.from(filesInput.files || []);
+      if (files.length === 0 || files.length > MAX_FILES) {
+        showStatus(`Please select between 1 and ${MAX_FILES} photos.`, "error");
+        return;
+      }
+      for (const f of files) {
+        if (f.size > MAX_BYTES) {
+          showStatus(`"${f.name}" is larger than {{ max_file_size_mb }} MB.`, "error");
+          return;
+        }
+      }
+
+      const fd = new FormData();
+      fd.append("name", nameInput.value.trim());
+      fd.append("consent", consentInput.checked ? "true" : "false");
+      if (pinInput.value.trim()) fd.append("pin_or_email", pinInput.value.trim());
+      const savedToken = localStorage.getItem("visitor_token");
+      if (savedToken) fd.append("visitor_token", savedToken);
+      for (const f of files) fd.append("files", f);
+
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Uploading...";
+
+      try {
+        const res = await fetch("/api/upload", { method: "POST", body: fd });
+        const data = await res.json();
+        if (!res.ok) {
+          showStatus(data.detail || "Upload failed.", "error");
+          return;
+        }
+
+        localStorage.setItem("visitor_token", data.visitor_token);
+        localStorage.setItem("visitor_id", data.visitor_id);
+
+        const replayNote = data.is_returning
+          ? ` Welcome back! ${data.previous_photos_queued} previous photo(s) were also added to the queue.`
+          : "";
+        showStatus(
+          `Uploaded ${data.uploaded_count} photo(s) for ${data.display_name}. Queued for ${data.slide_duration_seconds}s per slide on the TV display.${replayNote}`,
+          "success"
+        );
+        filesInput.value = "";
+        previewGrid.innerHTML = "";
+        manageSection.classList.remove("hidden");
+      } catch (err) {
+        showStatus("Network error while uploading. Please try again.", "error");
+      } finally {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Upload & Play on Slideshow";
+      }
+    });
+
+    removeBtn.addEventListener("click", async () => {
+      const vid = localStorage.getItem("visitor_id");
+      const token = localStorage.getItem("visitor_token");
+      if (!vid || !token) return;
+
+      const res = await fetch(`/api/visitors/${vid}/photos`, {
+        method: "DELETE",
+        headers: { "X-Visitor-Token": token },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        showStatus(`Removed ${data.removed_count} photo(s) from the public slideshow.`, "warn");
+        manageSection.classList.add("hidden");
+        returningBanner.classList.add("hidden");
+      }
+    });
+  </script>
+</body>
+</html>

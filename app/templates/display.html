@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Visitor Photo Slideshow — Display</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="tv-mode">
+  <div class="progress-track">
+    <div id="progressFill" class="progress-fill"></div>
+  </div>
+
+  <main class="tv-stage">
+    <img id="slideImage" class="hidden" alt="Visitor photo" />
+    <div id="emptyState" class="tv-empty">
+      <h2>Waiting for Visitor Photos</h2>
+      <p>Open the check-in page at <strong>/</strong> to upload your name and photos. New uploads appear here automatically.</p>
+    </div>
+  </main>
+
+  <div class="tv-overlay">
+    <div id="captionBox" class="tv-caption" style="display: none;">
+      <div class="visitor-name">
+        <span id="visitorName"></span>
+        <span id="slideBadge" class="badge">New</span>
+      </div>
+      <div class="meta" id="slideMeta"></div>
+    </div>
+    <div class="tv-status" id="statusPill">Checking queue...</div>
+  </div>
+
+  <script>
+    const SLIDE_MS = {{ slide_duration_seconds }} * 1000;
+    const IDLE_POLL_MS = 2500;
+
+    const slideImage = document.getElementById("slideImage");
+    const emptyState = document.getElementById("emptyState");
+    const captionBox = document.getElementById("captionBox");
+    const visitorNameEl = document.getElementById("visitorName");
+    const slideBadgeEl = document.getElementById("slideBadge");
+    const slideMetaEl = document.getElementById("slideMeta");
+    const statusPill = document.getElementById("statusPill");
+    const progressFill = document.getElementById("progressFill");
+
+    let ambientCursor = 0;
+    let timerId = null;
+
+    function animateProgress(durationMs) {
+      progressFill.style.transition = "none";
+      progressFill.style.width = "0%";
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          progressFill.style.transition = `width ${durationMs}ms linear`;
+          progressFill.style.width = "100%";
+        });
+      });
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch("/api/slideshow/status");
+        if (!res.ok) return;
+        const st = await res.json();
+        statusPill.textContent = `Queue: ${st.queued_count} | Total photos: ${st.active_photo_count}`;
+      } catch (_) {}
+    }
+
+    async function loadNextSlide() {
+      clearTimeout(timerId);
+      try {
+        const res = await fetch(`/api/slideshow/next?cursor=${ambientCursor}`);
+        if (!res.ok) {
+          timerId = setTimeout(loadNextSlide, IDLE_POLL_MS);
+          return;
+        }
+        const data = await res.json();
+        ambientCursor = data.next_cursor ?? 0;
+
+        if (data.mode === "empty") {
+          slideImage.style.display = "none";
+          emptyState.style.display = "block";
+          captionBox.style.display = "none";
+          progressFill.style.width = "0%";
+          refreshStatus();
+          timerId = setTimeout(loadNextSlide, IDLE_POLL_MS);
+          return;
+        }
+
+        emptyState.style.display = "none";
+        slideImage.style.display = "block";
+        slideImage.style.opacity = "0";
+        slideImage.onload = () => {
+          slideImage.style.opacity = "1";
+        };
+        slideImage.src = data.image_url;
+
+        captionBox.style.display = "block";
+        visitorNameEl.textContent = data.visitor_name;
+
+        if (data.is_returning_replay) {
+          slideBadgeEl.textContent = "Previous Visit";
+          slideBadgeEl.className = "badge replay";
+        } else if (data.mode === "queue") {
+          slideBadgeEl.textContent = "Just Uploaded";
+          slideBadgeEl.className = "badge";
+        } else {
+          slideBadgeEl.textContent = "Gallery";
+          slideBadgeEl.className = "badge";
+        }
+
+        const dt = new Date(data.uploaded_at);
+        slideMetaEl.textContent = `Shared ${isNaN(dt) ? "" : dt.toLocaleString()} • ${data.slide_duration_seconds}s`;
+
+        animateProgress(SLIDE_MS);
+        refreshStatus();
+        timerId = setTimeout(loadNextSlide, SLIDE_MS);
+      } catch (_) {
+        timerId = setTimeout(loadNextSlide, IDLE_POLL_MS);
+      }
+    }
+
+    loadNextSlide();
+  </script>
+</body>
+</html>
