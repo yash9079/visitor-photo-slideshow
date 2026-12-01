@@ -1,0 +1,13 @@
+.env
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.venv/
+slideshow.db
+slideshow.db-wal
+slideshow.db-shm
+uploads/*
+!uploads/.gitkeep
+
+.vscode/
